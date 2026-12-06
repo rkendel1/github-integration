@@ -1,7 +1,7 @@
 {
   "name": "@appport/github",
-  "version": "1.0.2",
-  "description": "AppPort-native GitHub capability package",
+  "version": "2.0.0",
+  "description": "GitHub as an AppPort provider (contract appport.provider/2): typed capabilities over the host's connection, and GitHub webhook verification.",
   "type": "module",
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
@@ -9,17 +9,16 @@
     ".": {
       "types": "./dist/src/index.d.ts",
       "import": "./dist/src/index.js"
+    },
+    "./testing": {
+      "types": "./dist/src/testing/index.d.ts",
+      "import": "./dist/src/testing/index.js"
     }
   },
   "files": [
     "dist/src",
-    "!dist/src/server.*",
-    "!dist/src/architecture-audit.*",
-    "feltdb.flow",
     "README.md",
-    "docs/package.md",
-    "docs/consumer.md",
-    "docs/dsl-audit.md"
+    "MIGRATION.md"
   ],
   "engines": {
     "node": ">=22"
@@ -27,12 +26,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test dist/tests/*.test.js",
-    "check": "npm run dependency-report && npm test && npm run package:check",
-    "package": "npm run build && node scripts/package.mjs",
-    "package:check": "npm run build && node scripts/package-check.mjs",
-    "publish:packages": "npm test && npm run package:check && npm login --auth-type=web && npm publish --access public",
-    "start": "node dist/src/server.js",
-    "dependency-report": "npm run build && node scripts/dependency-report.mjs"
+    "test:sandbox": "npm run build && node --test dist/tests/sandbox/*.test.js"
   },
   "repository": {
     "type": "git",
@@ -40,22 +34,26 @@
   },
   "keywords": [
     "github",
-    "integration",
     "appport",
-    "authboundry",
-    "feltdb"
+    "provider"
   ],
   "license": "ISC",
-  "dependencies": {
-    "@appport/appboundry": "1.1.1",
-    "@appport/sdk": "1.1.22",
-    "@appport/services": "0.4.6",
-    "@authboundry/core": "1.15.3",
-    "@feltdb/core": "0.11.9",
-    "@octokit/rest": "22.0.1"
+  "peerDependencies": {
+    "@appport/core": "^1.14.0",
+    "@appport/schema": "^1.2.2"
   },
   "devDependencies": {
+    "@appport/authorization": "1.4.0",
+    "@appport/core": "file:vendor/appport/appport-core-1.14.0.tgz",
+    "@appport/protocol": "1.8.0",
+    "@appport/schema": "1.2.2",
+    "@appport/server": "file:vendor/appport/appport-server-1.5.1.tgz",
+    "@appport/testing": "file:vendor/appport/appport-testing-1.7.0.tgz",
     "@types/node": "26.6.3",
     "typescript": "7.0.2"
+  },
+  "overrides": {
+    "@appport/core": "$@appport/core",
+    "@appport/server": "$@appport/server"
   }
 }

@@ -7,14 +7,16 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [22, 26]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node-version }}
           cache: npm
-      - run: npm install
-      - run: npm run build
+      # The unpublished AppPort dev dependencies come from vendor/appport (see vendor/appport/README.md).
+      - run: npm ci
       - run: npm test
       - run: npm pack --dry-run
-      - run: npm run package:check
