@@ -7,7 +7,7 @@ installs and tests the same way everywhere, without access to any other reposito
 
 | File | Built from (rkendel1/appport) | sha256 |
 |---|---|---|
-| `appport-core-1.14.0.tgz` | `main` 148fa52 + #304 (`claude/provider-pagination`) + #305 (`claude/provider-webhooks-untimestamped`) | `e467cc2a405a5b1130a6e50166389fec54cb43e5799a2127f70474daa4cd5d10` |
+| `appport-core-1.14.0.tgz` | `main` 148fa52 + rkendel1/appport#304 (`claude/provider-pagination`) + rkendel1/appport#305 (`claude/provider-webhooks-untimestamped`) | `e467cc2a405a5b1130a6e50166389fec54cb43e5799a2127f70474daa4cd5d10` |
 | `appport-testing-1.7.0.tgz` | same | `ef874fb6f52ed41e3901b4a93b19752f74820eeaea29f8aeff486e80ba7c6e79` |
 | `appport-server-1.5.1.tgz` | `main` 148fa52 | `cb16bb6d26a6c0240d5a8b1fa7b6fe9974eb3ad0e09cf07a62daaf27ae6de2c8` |
 
