@@ -1,195 +1,125 @@
-# GitHub Integration
+# @appport/github
 
-GitHub Integration is the standalone, AppPort-native GitHub product boundary for the platform ecosystem.
+GitHub as an AppPort provider: contract `appport.provider/2` (RFC 0001, rkendel1/appport-services
+`docs/rfcs/0001-provider-service-contract.md`). Version 2.0.0 is a breaking rewrite of 1.x; see [MIGRATION.md](MIGRATION.md).
 
-## Ownership model
+The host (FeltKit today) owns connections, credential custody, OAuth, authorization decisions, call records and
+webhook intake. This package only declares:
 
-- **GitHub Integration** owns normalized GitHub semantics, machine API, `AppPort/ui/1` discovery, webhook verification, and durable GitHub evidence.
-- **AppPort** owns the protocol and capability contract.
-- **AppPort Services** owns configuration and credentials.
-- **AuthBoundry** owns identity, tenant, and authorization.
-- **FeltDB** owns durable integration state and evidence storage.
-- **AppBoundry** owns the application/runtime boundary where runtime packaging is required.
-- **PAX** owns local repository and tooling execution.
-- **Factory**, **Attn**, and **PNA** are consumers.
+- **how a GitHub account is connected**: a personal access token or a GitHub OAuth app;
+- **what GitHub can do**: 26 typed capabilities, `github.<group>.<operation>`;
+- **how GitHub webhooks are verified and normalized**.
 
-This repository is **not** a generic GitHub SDK, **not** a new portal, and **not** a Factory subsystem.
+It keeps no state, reads no environment variable and never sees a token. Every request goes through
+`context.connection.fetch`, and the host attaches the credential to it.
 
-## Platform dependencies
+## Install and use
 
-Pinned platform dependencies:
-
-- `@feltdb/core@0.11.9`
-- `@authboundry/core@1.15.3`
-- `@appport/sdk@1.1.22`
-- `@appport/services@0.4.6`
-- `@appport/appboundry@1.1.1`
-
-See `docs/dependency-report.json` for the machine-readable dependency audit.
-
-## Installation
-
-```bash
-npm install
-npm run build
-npm test
-npm run package:check
+```sh
+npm install @appport/github @appport/core @appport/schema
 ```
-
-The installable package is `@appport/github@1.0.2` and supports Node.js 22 or newer. Only the package root is public:
 
 ```ts
-import { createGitHubIntegration } from '@appport/github';
+// A FeltKit application declares the provider; the host loads it, connects accounts and authorizes every call.
+feltkit({ providers: { github: { module: '@appport/github' } } });
 
-const github = createGitHubIntegration({ authority, felt, configuration });
+// Any consumer (application code, /appport, MCP, EVE) calls capabilities by name through the host's registry:
+await ctx.integrations.invoke('github.issues.create', { owner: 'acme', repository: 'app', title: 'Bug', marker: 'bug:1234' });
 ```
 
-See [`docs/consumer.md`](docs/consumer.md) for the complete consumer contract and [`docs/package.md`](docs/package.md) for artifact contents, publication status, and the npm migration path.
+The default export is the provider definition (`githubProvider`). Consumers depend on capability names and schemas,
+never on this package's internals. The public surface is exactly `githubProvider` (default), `GITHUB_PROVIDER_VERSION`,
+`personalAccessToken`, `oauthApp`, `capabilityNames`, `GITHUB_PERMISSIONS`, `githubEvents` and the output types. A test
+enforces this.
 
-## AppPort DSL
+## Connections
 
-Applications declare GitHub intent with the same `use` syntax as other AppPort capabilities:
+| Strategy | Declaration | Notes |
+|---|---|---|
+| `apiKey` | Personal access token (classic `ghp_` or fine-grained `github_pat_`), `Authorization: Bearer` | The host stores it; the provider never reads it |
+| `oauth2` | `https://github.com/login/oauth/authorize`, `https://github.com/login/oauth/access_token`, scopes `repo read:org`, `pkce: true`, `client_secret_post` | GitHub supports PKCE for OAuth apps with `S256` only (`plain` is refused). The client secret is still required at the token endpoint. The token endpoint answers form-encoded unless the request sends `Accept: application/json`. GitHub has no RFC 7009 revocation endpoint, so no `revokeUrl` is declared |
 
-```toml
-use github
-```
+Owners: `application` and `person`. A GitHub App strategy (installation tokens minted from the app's private key) is
+**not declared** in 2.0.0. It is a planned follow-up; see MIGRATION.md.
 
-Applications that need only part of the capability use the established AppPort capability-block form:
+## Capabilities
 
-```toml
-use github {
-  repositories = true
-  webhooks = true
-}
-```
+Every list operation follows the core cursor convention: input `{ ...filters, cursor?, limit? }` (`limit` is GitHub's
+`per_page`, 1 to 100), and output `{ items, next? }`. GitHub's `Link` header becomes the opaque `next`. A cursor holds
+only GitHub's query parameters, never a URL, and only the capability that issued it accepts it back.
 
-Supported groups reflect implemented behavior: `organizations`, `repositories`, `webhooks`, `pull_requests`, and `issues`. Repository intent includes normalized repository, branch, and commit operations. The declaration contains no token, OAuth secret, private key, REST route, storage configuration, or authorization grant. `parseGitHubCapabilityDeclaration()` validates this portion of `appport.toml`; `githubAppPortManifest` and `github.manifest()` expose the derived `AppPort/1` provider contract.
+| Capability | Effect | Permission (`authorization` and `authority`) | Verification of an unknown outcome |
+|---|---|---|---|
+| `github.organizations.list` / `.get` | observation | `github.organizations.read` | |
+| `github.repositories.list` / `.get` / `.source` | observation | `github.repositories.read` | |
+| `github.branches.list` / `.get`, `github.commits.list` / `.get` | observation | `github.repositories.read` | |
+| `github.branches.create` | consequential | `github.branches.write` | `github.branches.get`: `sha` equals `fromSha` |
+| `github.issues.list` / `.get` | observation | `github.issues.read` | |
+| `github.issues.find`, `github.issues.comments.find` | observation (probes) | `github.issues.read` | |
+| `github.issues.create` | consequential | `github.issues.write` | `github.issues.find` by `marker` |
+| `github.issues.update` | consequential | `github.issues.write` | unverifiable (stated reason) |
+| `github.issues.comment` | consequential | `github.issues.write` | `github.issues.comments.find` by `marker` |
+| `github.pulls.list` / `.get`, `github.pulls.find`, `github.pulls.reviews.find` | observation | `github.pulls.read` | |
+| `github.pulls.create` | consequential | `github.pulls.write` | `github.pulls.find` by head and base (one open PR per pair) |
+| `github.pulls.update` | consequential | `github.pulls.write` | unverifiable (stated reason) |
+| `github.pulls.comment` | consequential | `github.pulls.write` | `github.issues.comments.find` by `marker` |
+| `github.pulls.review` | consequential | `github.pulls.review` | `github.pulls.reviews.find` by `marker` |
+| `github.pulls.merge` | consequential | `github.pulls.merge` | `github.pulls.get`: `merged` is true |
 
-## Configuration and credentials
+**Idempotency.** GitHub's REST API honors no idempotency key. Every consequential capability declares
+`idempotency: { required: false }` (published as `unsupported`). A host therefore never re-sends a call whose outcome is
+unknown. It settles the call by running the declared state verification, a read-only probe with the same connection.
 
-GitHub connection metadata is durable. Credential values are not.
+**Markers.** A creation that its own input cannot identify takes an optional `marker`. The marker is a client-chosen
+string, 8 to 128 characters of `[A-Za-z0-9._:-]`. It is written into the body as `<!-- appport:marker <marker> -->`,
+and the probe finds it there. Without a marker, the probe cannot be planned and a person settles the call. A probe
+that cannot finish its scan answers `github.SCAN_INCOMPLETE`, never "not found".
 
-Configuration requirements are declared in:
+## Errors and rate limits
 
-- `src/ui-contract.ts` (`AppPort/ui/1` composition/configuration contract, enforced by `validateUiManifest`)
-- `GET /v1/ui`
+Errors are `ProviderError`s from `@appport/core`:
 
-Expected configuration includes:
-
-- GitHub connection metadata
-- GitHub installation/application metadata
-- GitHub credential reference
-- GitHub webhook secret reference
-
-Public connections use `authMechanism: 'public'` and need no credential reference. Authenticated connections use `github_app`, `oauth_token`, or `personal_access_token` plus an AppPort Services `SecretReference`. AppPort Services remains the configuration and credential boundary. Secret values are write-only and must not appear in the DSL, state, logs, UI metadata, URLs, source descriptors, or evidence.
-
-## Authentication and authorization
-
-Mutations follow this path:
-
-```text
-authenticate
-  ↓
-resolve canonical AuthBoundry context
-  ↓
-authorize capability
-  ↓
-execute normalized GitHub operation
-  ↓
-persist durable evidence
-  ↓
-return normalized result
-```
-
-Caller-supplied principal, tenant, and authorization hints are ignored.
-
-## feltdb.flow
-
-`feltdb.flow` is real FlowSpec, verified against the pinned `@feltdb/core@0.11.9` grammar with `feltdb validate feltdb.flow` (see `tests/architecture.test.ts`). It declares:
-
-- durable collections (`GitHubConnection`, `GitHubInstallation`, `GitHubRepository`, `GitHubWebhookEvent`, `GitHubOperation`, `GitHubEvidence`)
-- GitHub capabilities, one `capability` block per normalized operation, each with `visibility public`
-
-Product identity, configuration requirements, composition context, and `AppPort/ui/1` surfaces are **not** FlowSpec concepts (the real `@feltdb/core` grammar only recognizes `collection`, `capability`, `agent`, `workflow`, `trigger`, `schedule`, `policy`, and `module` blocks — confirmed by parsing `node_modules/@feltdb/core/dist/flowspec.js`). That metadata is declared in TypeScript instead (`src/ui-contract.ts`, `src/platform.ts`), which is the actual AppPort-native surface for it, and is not duplicated in `feltdb.flow`.
-
-`feltdb.flow` is the canonical durable-state and capability declaration, not an authorization engine.
-Packaged consumers obtain the same file through `await github.flow()`; there is no second host or TypeScript capability declaration.
-
-## API
-
-HTTP endpoints:
-
-- `GET /health`
-- `GET /v1/ui`
-- `POST /v1/github/webhooks`
-
-The public TypeScript API exposes normalized product-owned types and operation groups such as:
-
-- `github.organizations.list/get`
-- `github.repositories.list/get`
-- `github.repositories.source` (normalized Git source descriptor: source, URL, owner, repository, ref, commit)
-- `github.branches.list/get/create`
-- `github.commits.list/get`
-- `github.issues.list/get/create/update/comment`
-- `github.pullRequests.list/get/create/update/comment/review/merge`
-
-GitHub SDK types remain internal implementation details.
+- **Rate limits.** `403` or `429` with `x-ratelimit-remaining: 0`, a `retry-after`, or GitHub's secondary-rate-limit
+  message becomes `RATE_LIMITED`, `retryable: true`, `outcome: failed`. `retryAfterMs` comes from `retry-after`, else
+  from `x-ratelimit-reset`, else 60 s for a secondary limit (GitHub's guidance). The host schedules the retry.
+- **Client errors.** `401` → `UNAUTHORIZED`, `403` → `FORBIDDEN`, `404` → `NOT_FOUND`, `405`/`409` → `CONFLICT`,
+  `400`/`422` → `INVALID_INPUT` (`providerCode` is GitHub's first error code, e.g. `already_exists`).
+- **Server and network errors.** A `5xx` or a dropped connection on a read is `INTERNAL_ERROR`, retryable. On a change it
+  is `outcome: unknown`, which the host answers as `EFFECT_OUTCOME_UNKNOWN`; it is never retryable.
+- **Messages.** These are GitHub's own `message`, truncated, with anything token-shaped redacted.
 
 ## Webhooks
 
-`github.webhooks.handle(...)` and `POST /v1/github/webhooks` verify GitHub webhook signatures, normalize supported events, and persist durable webhook records in FeltDB for correlation and idempotency.
+`webhooks.verify(raw, headers, secrets, now)` checks `X-Hub-Signature-256`, an HMAC-SHA256 of the body. It tries every
+currently valid secret, so a secret can be rotated without downtime, and compares in constant time. It needs
+`X-GitHub-Delivery` (the event id the host dedupes on) and `X-GitHub-Event`, and the body must be a JSON object.
 
-Supported initial event families:
+Refusals are `missing_header`, `bad_signature` or `malformed`. GitHub's signature covers no timestamp, so there is no
+`stale_timestamp` refusal: replay protection is the host's dedupe on the delivery id (AppPort Services inbound). The
+package keeps no delivery store.
 
-- `push`
-- `pull_request`
-- `issues`
-- `issue_comment`
-- `installation`
-- `installation_repositories`
+`normalize` maps events to `github.push`, `github.pull_request`, `github.issues`, `github.issue_comment`,
+`github.installation`, `github.installation_repositories` and `github.ping`, and every other event to
+`github.unsupported`. The data shapes are declared in `githubEvents`.
 
-## Evidence
+## Testing
 
-Every mutating operation writes durable evidence containing the canonical platform context and GitHub resource reference. Credential material is never stored in evidence.
+`@appport/github/testing` exports a deterministic GitHub REST simulator (`createGitHubSimulator`) and a recording
+connection to it (`simulatorConnection`). It also exports `signedWebhook` and `conformanceOptions()` for
+`providerConformance` from `@appport/testing/providers`.
 
-## UI contribution
-
-`GET /v1/ui` returns an `AppPort/ui/1` contribution with:
-
-- product identity
-- navigation entries
-- same-application routes
-- composition context requirements
-- capability-linked actions
-- configuration status
-
-The response is capability-filtered. The UI never grants capability authority.
-
-## Composition
-
-The GitHub UI surface is designed to compose with other AppPort products without product-specific host code.
-
-For Compute, the boundary is `App → use github { repositories = true } → GitHub capability → Git repository source → Compute Git source → Workspace`. Compute owns the provider-neutral Git source primitive and does not import this package merely to clone a public repository. GitHub is one possible source provider alongside GitLab, self-hosted Git, and arbitrary Git URLs.
-
-## Factory integration
-
-See `docs/factory-extraction.md` for the extraction audit and migration direction.
-
-## Security
-
-- no second database
-- no second authorization model
-- no second secret store
-- no GitHub SDK types in the public API barrel
-- no credential persistence in ordinary state or evidence
-- all mutations require AuthBoundry authorization and write durable evidence
-
-## Development and testing
-
-```bash
-npm run build
-npm run dependency-report
-npm test
+```sh
+npm install && npm test      # Node >= 22; no network beyond the npm registry, no credentials
 ```
 
-Focused tests cover architecture conformance, webhook verification, authorization boundaries, UI validation, capability filtering, dependency boundaries, and durable state behavior.
+The opt-in sandbox suite (`npm run test:sandbox`) runs only with `APPPORT_PROVIDER_SANDBOX=github` in the sandbox
+environment, which injects the credential at the network boundary (see `tests/sandbox/guard.ts`). It refuses a real
+token in the process, an account that is not a dedicated `appport-sandbox…` account, and any write outside the sandbox
+repository, however it is invoked.
+
+### Unpublished platform packages (temporary)
+
+Until `@appport/core` 1.14.0, `@appport/testing` 1.7.0 and `@appport/server` 1.5.1 are published, the dev dependencies
+take them from `vendor/appport/*.tgz`, pinned by `package-lock.json` integrity hashes. `overrides` keeps a single copy
+of core. This is the only mechanism, and [vendor/appport/README.md](vendor/appport/README.md) says how to replace it.
+Runtime consumers are unaffected: the published package has only the `@appport/core` and `@appport/schema` peers.

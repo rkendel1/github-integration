@@ -1,84 +1,57 @@
-import { randomUUID } from 'node:crypto';
-import type { AuthProjection } from '@authboundry/core';
-import { createStaticAuthority } from '../src/auth.js';
-import { createGitHubIntegrationState } from '../src/state.js';
-import type { GitHubConnection } from '../src/types.js';
-import type { GitHubTransport } from '../src/transport.js';
+import { permissionAuthorizer } from '@appport/authorization';
+import { createApplication, instantiateProvider, MemoryExternalCallRecorder, MemoryIdempotencyStore, type ConnectionOwner } from '@appport/core';
+import { createRequest, newRequestId } from '@appport/protocol';
+import { githubProvider, GITHUB_PERMISSIONS } from '../src/index.js';
+import { createGitHubSimulator, simulatorConnection, type GitHubSimulator } from '../src/testing/index.js';
 
-export function fixtureAuth(capabilities: string[]): AuthProjection {
-  return {
-    authenticated: true,
-    principal: { id: 'principal:alice', kind: 'user' },
-    tenant: { id: 'tenant:acme' },
-    claims: {},
-    capabilities,
-    session: null,
-    delegation: null,
-  };
+export const ALL_PERMISSIONS = Object.values(GITHUB_PERMISSIONS);
+
+export interface CallError {
+  code: string;
+  message: string;
+  details?: { reason?: string; callId?: string; providerError?: { retryable?: boolean; retryAfterMs?: number; status?: number; outcome?: string; providerCode?: string }; [key: string]: unknown };
+  retryable?: boolean;
 }
 
-export function fixtureConnection(): GitHubConnection {
-  const now = new Date().toISOString();
-  return {
-    id: 'connection-1',
-    tenantId: 'tenant:acme',
-    applicationId: 'github.integration',
-    environment: 'test',
-    provider: 'github',
-    credentialReference: { secretId: 'secret-1', tenantId: 'tenant:acme', provider: 'github' },
-    webhookSecretReference: { secretId: 'webhook-1', tenantId: 'tenant:acme', provider: 'github' },
-    authMechanism: 'personal_access_token',
-    status: 'configured',
-    accountLogin: 'acme-app',
-    accountType: 'Organization',
-    capabilities: ['github.repository.read', 'github.issue.create'],
-    createdAt: now,
-    updatedAt: now,
-  };
+/** An in-memory host running the GitHub provider against the simulator, as FeltKit would run it in-process. */
+export async function host(options: { strategy?: 'apiKey' | 'oauth2'; owner?: ConnectionOwner; simulator?: GitHubSimulator; credential?: string } = {}) {
+  const simulator = options.simulator ?? createGitHubSimulator();
+  const connection = simulatorConnection(simulator, { ...(options.strategy ? { strategy: options.strategy } : {}), ...(options.owner ? { owner: options.owner } : {}), ...(options.credential ? { credential: options.credential } : {}) });
+  const recorder = new MemoryExternalCallRecorder();
+  const logs: string[] = [];
+  const log = { info: (m: string) => logs.push(m), warn: (m: string) => logs.push(m), error: (m: string) => logs.push(m) };
+  const instance = await githubProvider.start({ name: 'github', config: undefined, credential: async () => null, log, signal: new AbortController().signal });
+  const application = createApplication({
+    application: { id: 'com.example.github-host', name: 'GitHub host', version: '1.0.0' },
+    capabilities: instantiateProvider(githubProvider, instance, { name: 'github', recorder, connection: () => connection }),
+    authorizer: permissionAuthorizer(),
+    idempotency: new MemoryIdempotencyStore(),
+  });
+  async function call(name: string, input: unknown, opts: { permissions?: string[]; idempotencyKey?: string } = {}) {
+    return application.handleRequest(
+      { ...createRequest({ requestId: newRequestId(), capability: { name, version: 1 }, input: input as never }), ...(opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {}) },
+      { session: { id: 'ses_test', applicationId: 'com.example.github-host', createdAt: new Date().toISOString(), principal: { id: 'ada', type: 'user' }, permissions: opts.permissions ?? ALL_PERMISSIONS } },
+    );
+  }
+  /** The output of a call that must succeed. */
+  async function ok<T = any>(name: string, input: unknown): Promise<T> {
+    const response = await call(name, input);
+    if (!response.ok) throw new Error(`${name} failed: ${JSON.stringify((response as { error?: unknown }).error)}`);
+    return response.output as T;
+  }
+  /** The error of a call that must fail. */
+  async function fails(name: string, input: unknown, opts: { permissions?: string[] } = {}): Promise<CallError> {
+    const response = await call(name, input, opts);
+    if (response.ok) throw new Error(`${name} succeeded; expected a failure`);
+    return (response as unknown as { error: CallError }).error;
+  }
+  return { simulator, connection, recorder, application, call, ok, fails, logs };
 }
 
-export function fixtureTransport(): GitHubTransport {
-  return {
-    organizations: {
-      async list() { return [{ login: 'acme', id: 1 }]; },
-      async get() { return { login: 'acme', id: 1 }; },
-    },
-    repositories: {
-      async list() { return [{ id: 1, owner: 'acme', name: 'repo', fullName: 'acme/repo', private: false, archived: false }]; },
-      async get() { return { id: 1, owner: 'acme', name: 'repo', fullName: 'acme/repo', private: false, archived: false, defaultBranch: 'main' }; },
-    },
-    branches: {
-      async list() { return [{ name: 'main', sha: 'abc', protected: true }]; },
-      async get() { return { name: 'main', sha: 'abc', protected: true }; },
-      async create(_connection, _context, input) { return { name: input.branch, sha: input.fromSha, protected: false }; },
-    },
-    commits: {
-      async list() { return [{ sha: 'abc', message: 'initial' }]; },
-      async get() { return { sha: 'abc', message: 'initial' }; },
-    },
-    issues: {
-      async list() { return [{ number: 1, title: 'bug', state: 'open' }]; },
-      async get() { return { number: 1, title: 'bug', state: 'open' }; },
-      async create() { return { number: 2, title: 'created', state: 'open' }; },
-      async update() { return { number: 2, title: 'updated', state: 'open' }; },
-      async comment() { return { id: 2, body: 'ok' }; },
-    },
-    pullRequests: {
-      async list() { return [{ number: 1, title: 'pr', state: 'open' }]; },
-      async get() { return { number: 1, title: 'pr', state: 'open' }; },
-      async create() { return { number: 3, title: 'created', state: 'open' }; },
-      async update() { return { number: 3, title: 'updated', state: 'open' }; },
-      async comment() { return { id: 3, body: 'ok' }; },
-      async review() { return { id: 3, state: 'APPROVED' }; },
-      async merge() { return { merged: true, sha: 'def' }; },
-    },
-  };
-}
-
-export function createTestHarness(capabilities: string[]) {
-  return {
-    authority: createStaticAuthority(fixtureAuth(capabilities)),
-    state: createGitHubIntegrationState({ memory: true, namespace: `github-integration-tests-${randomUUID()}` }),
-    transport: fixtureTransport(),
-  };
+/** The (method, path?query) of every request the connection sent since `from`. */
+export function sent(connection: { requests: Array<{ method?: string; url: string }> }, from = 0): string[] {
+  return connection.requests.slice(from).map((request) => {
+    const url = new URL(request.url);
+    return `${request.method ?? 'GET'} ${url.pathname}${url.search}`;
+  });
 }
